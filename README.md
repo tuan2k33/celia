@@ -228,6 +228,24 @@ The engine is a pure function, so the memory has to come back in on the next fra
 
 It acts only on engines that have both tensors; other engines run as before. The background is updated on every inference, so `infer_interval` is also how often it learns; `export.py --rate` must be the resulting inferences per second (25 fps with `infer_interval = 4` is 5).
 
+## D-FINE
+
+`export.py --dfine` builds a detector without the background from [D-FINE-seg](https://github.com/ArgoHA/D-FINE-seg) detection weights, laid out like `--plain`. It needs its own environment (not the one with `ultralytics`):
+
+```bash
+uv venv ~/.dev/venvs/celia-dfine
+uv pip install --python ~/.dev/venvs/celia-dfine/bin/python dfine-seg==0.9.3 onnx torch torchvision \
+    --index https://download.pytorch.org/whl/cu134 --index-strategy unsafe-best-match
+~/.dev/venvs/celia-dfine/bin/python export.py weight/dfine_n_coco.pt --dfine   # weight/dfine-n/, a few minutes; the weights are downloaded when missing
+```
+
+A camera then takes `model: dfine-n`. `--size` (384 640) and `--batch` (4) are as above.
+
+- The backbone and the encoder are FP16, the decoder FP32. All in FP16, TensorRT 11.5 gave one image other detections in another batch row (score up to 0.08 apart). Engine alone, batch 4: N 6.2 ms (all FP16 4.5), S 11.9 ms (8.9), YOLO26n 2.9 ms.
+- At batch 4, scores may differ from batch 1 to 3 by a little (one image set: N at most 0.02, S 0.10); the batch row makes no difference.
+- The D-FINE weights were trained on images stretched to 640x640, and `nvinfer` letterboxes to 384x640 here. mAP50-95 of N on the first 1000 images of COCO val2017: 31.1 at 384x640 letterboxed, 31.8 at 384x640 stretched, 43.3 at 640x640 letterboxed, 45.3 at 640x640 stretched; YOLO26n 39.0 at 384x640 and 42.4 at 640x640, both letterboxed. At 384x640 the boxes of D-FINE come out about 12% too short.
+- Its scores run lower than YOLO26's: on a road clip, N at `conf` 0.5 tracks about as many objects as YOLO26n at 0.25 (8.0 and 7.8 a frame); at 0.25 it tracks 33.
+
 ## config.txt
 
 | Field | Meaning | Edit while running |
@@ -264,7 +282,7 @@ Not run: real cameras, more than 4 sources, sources added or removed while runni
 
 ## License
 
-The code in this repository is under the [Apache License 2.0](LICENSE). It contains no model weights; models come under their own licenses. The example model, YOLO26, and the `ultralytics` package that `export.py` uses to export it are AGPL-3.0 (or Ultralytics' commercial license), and those terms apply to whoever uses them. `python -m celia run` itself loads only the exported engine, not the package. DeepStream, TensorRT and CUDA are NVIDIA's and come under their own licenses; `deepstream/setup.sh` patches your local copy of the DeepStream sources and redistributes none of them. The tracker settings in `deepstream/` are changed from the SDK's, Copyright NVIDIA, Apache-2.0.
+The code in this repository is under the [Apache License 2.0](LICENSE). It contains no model weights; models come under their own licenses. The example model, YOLO26, and the `ultralytics` package that `export.py` uses to export it are AGPL-3.0 (or Ultralytics' commercial license), and those terms apply to whoever uses them. D-FINE-seg and its COCO detection weights are Apache-2.0. `python -m celia run` itself loads only the exported engine, not the package. DeepStream, TensorRT and CUDA are NVIDIA's and come under their own licenses; `deepstream/setup.sh` patches your local copy of the DeepStream sources and redistributes none of them. The tracker settings in `deepstream/` are changed from the SDK's, Copyright NVIDIA, Apache-2.0.
 
 ## AI Disclosure
 

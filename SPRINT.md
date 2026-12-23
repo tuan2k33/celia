@@ -18,10 +18,11 @@ Works on 4 local RTSP cameras with 5 s chunks, 161 s at most (2026-12-23): 0 fra
 ## Next
 
 1. A real camera, plain H.264 with a key frame every 2 seconds.
-2. Models for helmet, phone and role; the examples are tested on made-up tracks only.
-3. Web: `web.py` edits `cameras/*.yaml`, with forms from the rule schema and a list of events; `app.py` and `config.txt` go away.
-4. H264 live view instead of MJPEG.
-5. Prompt to config: a language model fills in the parameters of an existing rule, checked by the same schema and shown before it is switched on. It writes no code and is not used while the pipeline runs.
+2. Pick the detector: D-FINE N and S export (`export.py --dfine`, README), the default is still YOLO26n.
+3. Models for helmet, phone and role; the examples are tested on made-up tracks only.
+4. Web: `web.py` edits `cameras/*.yaml`, with forms from the rule schema and a list of events; `app.py` and `config.txt` go away.
+5. H264 live view instead of MJPEG.
+6. Prompt to config: a language model fills in the parameters of an existing rule, checked by the same schema and shown before it is switched on. It writes no code and is not used while the pipeline runs.
 
 ## Stuck
 
