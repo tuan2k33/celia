@@ -241,8 +241,11 @@ uv pip install --python ~/.dev/venvs/celia-dfine/bin/python dfine-seg==0.9.3 onn
 
 A camera then takes `model: dfine-n`. `--size` (384 640) and `--batch` (4) are as above.
 
-- The backbone and the encoder are FP16, the decoder FP32. All in FP16, TensorRT 11.5 gave one image other detections in another batch row (score up to 0.08 apart). Engine alone, batch 4: N 6.2 ms (all FP16 4.5), S 11.9 ms (8.9), YOLO26n 2.9 ms.
-- At batch 4, scores may differ from batch 1 to 3 by a little (one image set: N at most 0.02, S 0.10); the batch row makes no difference.
+Three switches trade accuracy for speed or make up for the size; each is off by default. `--queries` (300) is the number of boxes the decoder works on: N at 640x640 stretched gives 45.3 / 45.2 / 44.5 with 300 / 200 / 100, and 30.5 / 29.4 / 28.2 on images with 30 objects or more. `--layers` (3) drops decoder layers: 44.2 with 2, 42.5 with 1. `--pixel-anchors` gives the anchors the size in pixels they had at 640: 35.7 instead of 31.1 at 384x640 letterboxed.
+
+- The network is FP16; boxes, scores and classes are put together in FP32. Engine alone, batch 4, 384x640: N 4.4 ms, YOLO26n 2.75 ms.
+- TensorRT 11.5 rounds differently in each batch row in FP16, so one image can give slightly other scores in another row: N at 640x640, 300 images, boxes from 0.25 up, mean gap 0.001, largest 0.06. FP16 engine of N at 640x640 stretched: mAP50-95 45.3 on the first 1000 images of COCO val2017, as with PyTorch.
+- TensorRT can also build an FP16 engine that gives NaN at one batch size only (seen: N at 480x480, batch 1). `export.py` runs the engine at batch 1 and `--batch` and removes it if so.
 - The D-FINE weights were trained on images stretched to 640x640, and `nvinfer` letterboxes to 384x640 here. mAP50-95 of N on the first 1000 images of COCO val2017: 31.1 at 384x640 letterboxed, 31.8 at 384x640 stretched, 43.3 at 640x640 letterboxed, 45.3 at 640x640 stretched; YOLO26n 39.0 at 384x640 and 42.4 at 640x640, both letterboxed. At 384x640 the boxes of D-FINE come out about 12% too short.
 - Its scores run lower than YOLO26's: on a road clip, N at `conf` 0.5 tracks about as many objects as YOLO26n at 0.25 (8.0 and 7.8 a frame); at 0.25 it tracks 33.
 
