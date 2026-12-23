@@ -15,8 +15,8 @@ A box whose centre is on the mask gets `boost` added to the logit of its score: 
 labels.txt names the n values of output i, separated by ';'. A pair `no_<x>;<x>` is the attribute <x> with its probability, anything else a choice.
     python export.py weight/dfine_n_coco.pt --dfine [--batch 4] [--size 384 640] [--name NAME]
     -> weight/dfine-n/ : the same as --plain, from D-FINE-seg detection weights (downloaded when missing). Needs a venv with `dfine-seg`, not ultralytics.
-The backbone and the encoder are FP16, the decoder FP32: in FP16 TensorRT rounds differently in each batch row, the choice of the 300 queries then
-differs, and one image gives other detections in another row."""
+The network is FP16; the boxes, scores and classes of `detections` are put together in FP32. The engine is run once at batch 1 and at --batch, and
+removed if it gives NaN or inf."""
 import argparse, json, math, subprocess, sys
 from pathlib import Path
 
@@ -155,22 +155,13 @@ def half(src, dst):
     return image.name, size, len(outputs)
 
 
-class Features(torch.nn.Module):
+class Raw(torch.nn.Module):
     def __init__(self, model):
         super().__init__()
         self.model = model
 
     def forward(self, image):
-        return tuple(self.model.encoder(self.model.backbone(image)))
-
-
-class Decoder(torch.nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.model = model
-
-    def forward(self, *features):
-        out = self.model.decoder(list(features))
+        out = self.model(image)
         return out["pred_logits"], out["pred_boxes"]
 
 
@@ -216,23 +207,19 @@ def dfine(a):
     out = weights.parent / (a.name or f"dfine-{spec['model_name']}")
     out.mkdir(parents=True, exist_ok=True)
 
-    model = prepare_model(spec, state, "cuda")
+    network = prepare_model(spec, state, "cuda")
+    model = Raw(network).eval()
     post = Detections(DFINEPostProcessor(classes), tuple(a.size))
-    path, parts = out / "model.onnx", [out / f"{p}.onnx" for p in ("features", "decoder", "post")]
+    path, tail, batch = out / "model.onnx", out / "post.onnx", {0: "B"}
     image = torch.zeros(2, 3, *a.size, device="cuda")
     with torch.no_grad():
-        features = Features(model)(image)
-        logits, boxes = Decoder(model)(*features)
-        maps = [f"features{i}" for i in range(len(features))]
-        for part, module, inputs, take, give in ((parts[0], Features(model), (image,), ["image"], maps),
-                                                 (parts[1], Decoder(model), features, maps, ["logits", "boxes"]),
-                                                 (parts[2], post, (logits, boxes), ["logits", "boxes"], ["detections"])):
-            torch.onnx.export(module.eval(), inputs, str(part), dynamo=False, opset_version=19, input_names=take, output_names=give,
-                              dynamic_axes={n: {0: "B"} for n in take + give})
-    half(parts[0], parts[0])
-    det = chain(chain(onnx.load(parts[0]), onnx.load(parts[1]), "decoder/"), onnx.load(parts[2]), "post/")
-    for part in parts:
-        part.unlink()
+        torch.onnx.export(model, (image,), str(path), dynamo=False, opset_version=19, input_names=["image"], output_names=["logits", "boxes"],
+                          dynamic_axes={n: batch for n in ("image", "logits", "boxes")})
+        torch.onnx.export(post, model(image), str(tail), dynamo=False, opset_version=19, input_names=["logits", "boxes"], output_names=["detections"],
+                          dynamic_axes={n: batch for n in ("logits", "boxes", "detections")})
+    half(path, path)
+    det = chain(onnx.load(path), onnx.load(tail), "post/")
+    tail.unlink()
     del det.graph.output[:]
     det.graph.output.append(h.make_tensor_value_info("detections", T.FLOAT, ["B", post.post.num_top_queries, 6]))
     assert not any(n.op_type == "GridSample" for n in det.graph.node), "TensorRT mis-executes GridSample here (NVIDIA/TensorRT#4813)"
@@ -242,7 +229,22 @@ def dfine(a):
     n = a.batch or 4
     (out / "model.json").write_text(json.dumps({"batch": n, "size": list(a.size), "parser": "NvDsInferParseYolo"}))
     (out / "labels.txt").write_text("\n".join(names[i] for i in range(classes)) + "\n")
-    engine(out, lambda b: f"image:{b}x3x{a.size[0]}x{a.size[1]}", n)
+    shapes = lambda b: f"image:{b}x3x{a.size[0]}x{a.size[1]}"
+    engine(out, shapes, n)
+    finite(out, [shapes(b) for b in sorted({1, n})])
+
+
+def finite(path, shapes):
+    """TensorRT can build an FP16 engine that gives NaN at one batch size only, so both ends are run once"""
+    for batch in shapes:
+        r = subprocess.run(["trtexec", f"--loadEngine={path / 'model.engine'}", f"--shapes={batch}", "--iterations=1", "--warmUp=0", "--duration=0",
+                            f"--exportOutput={path / 'output.json'}"], capture_output=True, text=True)
+        assert r.returncode == 0, "\n".join(l for l in (r.stdout + r.stderr).splitlines() if "[E]" in l)
+        text = (path / "output.json").read_text()
+        (path / "output.json").unlink()
+        if "nan" in text or "inf" in text:
+            (path / "model.engine").unlink()
+            sys.exit(f"the engine gives NaN or inf with {batch}: removed, try another --size")
 
 
 def engine(path, shapes, batch):
