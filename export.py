@@ -13,7 +13,7 @@ A box whose centre is on the mask gets `boost` added to the logit of its score: 
     python export.py classifier.onnx --classifier labels.txt [--name NAME] [--batch 16] [--color bgr] [--scale 1] [--offsets 0 0 0]
     -> weight/<name>/ : the same, for a second model. The ONNX takes one float32 image [B,3,H,W] and every output is probabilities [B,n]; line i of
 labels.txt names the n values of output i, separated by ';'. A pair `no_<x>;<x>` is the attribute <x> with its probability, anything else a choice.
-    python export.py weight/dfine_n_coco.pt --dfine [--batch 4] [--size 384 640] [--name NAME] [--queries 300] [--layers 3] [--pixel-anchors]
+    python export.py weight/dfine_n_coco.pt --dfine [--batch 4] [--size 384 640] [--name NAME] [--queries 300] [--layers 3] [--pixel-anchors] [--relu]
     -> weight/dfine-n/ : the same as --plain, from D-FINE-seg detection weights (downloaded when missing). Needs a venv with `dfine-seg`, not ultralytics.
 The network is FP16; the boxes, scores and classes of `detections` are put together in FP32. The engine is run once at batch 1 and at --batch, and
 removed if it gives NaN or inf. --queries is also the rows of `detections`."""
@@ -199,6 +199,42 @@ def size_anchors(decoder, size, trained=640):
     decoder.anchors.copy_(torch.where(decoder.valid_mask, torch.logit(anchors), torch.inf))
 
 
+def rectify(network):
+    """The backbone's `s * relu(x) + b` become a plain relu: s goes into the batch norm before it, b into the next convolutions (the same but at the borders)"""
+    def absorb(conv, norm, offset):
+        seen = offset.view(conv.groups, -1).repeat_interleave(conv.out_channels // conv.groups, 0)
+        norm.bias += (conv.weight.sum((2, 3)) * seen).sum(1) * norm.weight / (norm.running_var + norm.eps).sqrt()
+
+    def take(m, offset):
+        absorb(m.conv, m.bn, offset)
+        low = torch.zeros_like(m.bn.bias)
+        if not isinstance(m.lab, torch.nn.Identity):
+            assert m.lab.scale > 0, "a negative scale cannot go through relu"
+            m.bn.weight *= m.lab.scale
+            m.bn.bias *= m.lab.scale
+            low += m.lab.bias
+            m.lab = torch.nn.Identity()
+        return low
+
+    backbone, outs = network.backbone, []
+    stem = backbone.stem
+    first = take(stem.stem1, offset=stem.stem1.conv.weight.new_zeros(3))
+    offset = torch.cat([first, take(stem.stem2b, take(stem.stem2a, first))])
+    offset = take(stem.stem4, take(stem.stem3, offset))
+    for stage in backbone.stages:
+        if not isinstance(stage.downsample, torch.nn.Identity):
+            offset = take(stage.downsample, offset)
+        for block in stage.blocks:
+            seen = [offset]
+            for layer in block.layers:
+                seen.append(take(layer.conv2, take(layer.conv1, seen[-1])) if hasattr(layer, "conv1") else take(layer, seen[-1]))
+            new = take(block.aggregation[1], take(block.aggregation[0], torch.cat(seen)))
+            offset = new + offset if block.residual else new
+        outs.append(offset)
+    for proj, i in zip(network.encoder.input_proj, backbone.return_idx):
+        absorb(proj.conv, proj.norm, outs[i])
+
+
 def dfine(a):
     from dfine_seg.api.ckpt import load_and_describe
     from dfine_seg.api.coco_names import COCO_NAMES
@@ -216,6 +252,9 @@ def dfine(a):
     out.mkdir(parents=True, exist_ok=True)
 
     network = prepare_model(spec, state, "cuda")
+    if a.relu:
+        with torch.no_grad():
+            rectify(network)
     decoder = network.decoder
     layers = a.layers or decoder.decoder.eval_idx + 1
     assert 1 <= layers <= decoder.decoder.eval_idx + 1, f"--layers: 1 to {decoder.decoder.eval_idx + 1}"
@@ -293,6 +332,7 @@ if __name__ == "__main__":
     ap.add_argument("--queries", type=int, default=300, help="D-FINE: boxes the decoder works on, and rows of `detections`")
     ap.add_argument("--layers", type=int, help="D-FINE: decoder layers kept (all of them)")
     ap.add_argument("--pixel-anchors", action="store_true", help="D-FINE: anchors as large in pixels as at the trained 640, for other sizes")
+    ap.add_argument("--relu", action="store_true", help="D-FINE: a plain relu in the backbone, faster and a little different at the borders")
     ap.add_argument("--out", help="folder to hold weight/<name>/ of a classifier")
     ap.add_argument("--color", choices=["rgb", "bgr"], default="rgb")
     ap.add_argument("--scale", type=float, default=1)
