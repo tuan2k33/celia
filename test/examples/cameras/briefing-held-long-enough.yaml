@@ -1,0 +1,9 @@
+id: briefing-held-long-enough
+source: file:///videos/briefing-held-long-enough.mp4
+model: yolo26n
+conf: 0.25
+zones:
+  room: [[0.1, 0.1], [0.9, 0.1], [0.9, 1.0], [0.1, 1.0]]
+rules:
+  - {id: briefing, type: meeting, zone: room, classes: [person], conf: 0.35, seconds: 90, gap: 20, grace: 15, report: valid, punctual: false}
+outputs: [jsonl]

@@ -1,0 +1,11 @@
+id: person-without-a-helmet-in-the-yard
+source: file:///videos/person-without-a-helmet-in-the-yard.mp4
+model: yolo26n
+conf: 0.25
+zones:
+  yard: [[0.0, 0.2], [1.0, 0.2], [1.0, 1.0], [0.0, 1.0]]
+attributes:
+  - {model: helmet, on: [person]}
+rules:
+  - {id: no-helmet, type: attribute, zone: yard, classes: [person], conf: 0.35, attribute: helmet, is: false, score: 0.4, seconds: 3, moving: true}
+outputs: [jsonl]

@@ -1,0 +1,6 @@
+infer_fps: 4
+width: 1280
+height: 720
+outputs:
+  jsonl:
+    path: output/events.jsonl

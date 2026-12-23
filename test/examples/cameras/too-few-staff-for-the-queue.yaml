@@ -1,0 +1,10 @@
+id: too-few-staff-for-the-queue
+source: file:///videos/too-few-staff-for-the-queue.mp4
+model: yolo26n
+conf: 0.25
+attributes:
+  - {model: role, on: [person]}
+rules:
+  - {id: quiet, type: ratio, classes: [person], attribute: staff, max_per_one: 4, seconds: 300, schedule: {from: 08:00, to: 12:00}}
+  - {id: busy, type: ratio, classes: [person], attribute: staff, max_per_one: 8, seconds: 300, schedule: {from: 12:00, to: 18:00}}
+outputs: [jsonl]

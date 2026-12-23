@@ -1,0 +1,14 @@
+id: person-in-the-driveway-while-the-gate-is-open
+source: file:///videos/person-in-the-driveway-while-the-gate-is-open.mp4
+model: yolo26n
+conf: 0.25
+zones:
+  driveway: [[0.0, 0.3], [0.6, 0.3], [0.6, 1.0], [0.0, 1.0]]
+  gateway: [[0.65, 0.0], [0.85, 0.0], [0.85, 0.3], [0.65, 0.3]]
+fixed:
+  gate: {class: gate, box: [0.70, 0.10, 0.76, 0.22]}
+attributes:
+  - {model: gate, on: [gate]}
+rules:
+  - {id: driveway, type: presence, when: both, zone: driveway, classes: [person], seconds: 5, gap: 5, moving: true, while: {class: gate, zone: gateway, attribute: open, score: 0.3}}
+outputs: [jsonl]

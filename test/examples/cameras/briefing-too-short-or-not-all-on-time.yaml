@@ -1,0 +1,9 @@
+id: briefing-too-short-or-not-all-on-time
+source: file:///videos/briefing-too-short-or-not-all-on-time.mp4
+model: yolo26n
+conf: 0.25
+zones:
+  room: [[0.1, 0.1], [0.9, 0.1], [0.9, 1.0], [0.1, 1.0]]
+rules:
+  - {id: briefing, type: meeting, zone: room, classes: [person], conf: 0.35, seconds: 90, gap: 20, grace: 15, report: invalid, moving: true, min_move: 0.01}
+outputs: [jsonl]

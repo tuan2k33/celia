@@ -1,0 +1,10 @@
+id: staff-using-a-phone
+source: file:///videos/staff-using-a-phone.mp4
+model: yolo26n
+conf: 0.25
+attributes:
+  - {model: role, on: [person]}
+  - {model: phone, on: [person]}
+rules:
+  - {id: phone, type: attribute, classes: [person], conf: 0.35, attribute: phone, is: true, score: 0.5, given: {staff: true}, seconds: 1, cooldown: 60}
+outputs: [jsonl]

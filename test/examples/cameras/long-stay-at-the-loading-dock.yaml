@@ -1,0 +1,9 @@
+id: long-stay-at-the-loading-dock
+source: file:///videos/long-stay-at-the-loading-dock.mp4
+model: yolo26n
+conf: 0.25
+zones:
+  dock: [[0.1, 0.1], [0.9, 0.1], [0.9, 1.0], [0.1, 1.0]]
+rules:
+  - {id: stay, type: presence, zone: dock, classes: [person], seconds: 240, gap: 900, max_seconds: 3600, moving: true, min_move: 0.01}
+outputs: [jsonl]

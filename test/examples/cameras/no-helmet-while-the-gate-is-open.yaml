@@ -1,0 +1,14 @@
+id: no-helmet-while-the-gate-is-open
+source: file:///videos/no-helmet-while-the-gate-is-open.mp4
+model: yolo26n
+conf: 0.25
+zones:
+  gateway: [[0.65, 0.0], [0.85, 0.0], [0.85, 0.3], [0.65, 0.3]]
+fixed:
+  gate: {class: gate, box: [0.70, 0.10, 0.76, 0.22]}
+attributes:
+  - {model: helmet, on: [person]}
+  - {model: gate, on: [gate]}
+rules:
+  - {id: no-helmet, type: attribute, classes: [person], attribute: helmet, is: false, seconds: 2, while: {class: gate, zone: gateway, attribute: open}}
+outputs: [jsonl]
