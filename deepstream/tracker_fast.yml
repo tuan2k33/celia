@@ -1,0 +1,42 @@
+%YAML:1.0
+
+BaseConfig:
+  minDetectorConfidence: 0.1345
+  checkClassMatch: 1
+
+TargetManagement:
+  enableBboxUnClipping: 0
+  maxTargetsPerStream: 300
+
+  minIouDiff4NewTarget: 0.5780
+  minTrackerConfidence: 0.1
+
+  probationAge: 1
+
+  maxShadowTrackingAge: 20
+
+  earlyTerminationAge: 1
+
+TrajectoryManagement:
+  useUniqueID: 0
+
+DataAssociator:
+  dataAssociatorType: 0
+  associationMatcherType: 1
+
+  minMatchingScore4Overall: 0.1
+  minMatchingScore4SizeSimilarity: 0.4019
+  minMatchingScore4Iou: 0.05
+  matchingScoreWeight4SizeSimilarity: 0.1365
+  matchingScoreWeight4Iou: 0.3836
+
+  tentativeDetectorConfidence: 0.2331
+  minMatchingScore4TentativeIou: 0.2867
+  usePrediction4Assoc: 1
+
+StateEstimator:
+  stateEstimatorType: 2
+
+  noiseWeightVar4Loc: 0.0301
+  noiseWeightVar4Vel: 0.0068
+  useAspectRatio: 1

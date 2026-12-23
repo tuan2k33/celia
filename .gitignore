@@ -1,0 +1,12 @@
+.env
+/data
+.venv
+deepstream/build/
+deepstream/lib/
+/weight
+output/
+__pycache__/
+/.trash
+cameras/*.yaml
+!cameras/example.yaml
+.pytest_cache/
