@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Settings changed from the DeepStream SDK's config_tracker_NvSORT.yml.
+
 %YAML:1.0
 
 BaseConfig:

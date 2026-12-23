@@ -262,6 +262,10 @@ RTX 3050 Ti Laptop 4 GB, WSL2, 2026-11-14, four different 1280x720 25 fps traffi
 
 Not run: real cameras, more than 4 sources, sources added or removed while running, a comparison of the detections with and without the background on this pipeline.
 
+## License
+
+The code in this repository is under the [Apache License 2.0](LICENSE). It contains no model weights; models come under their own licenses. The example model, YOLO26, and the `ultralytics` package that `export.py` uses to export it are AGPL-3.0 (or Ultralytics' commercial license), and those terms apply to whoever uses them. `python -m celia run` itself loads only the exported engine, not the package. DeepStream, TensorRT and CUDA are NVIDIA's and come under their own licenses; `deepstream/setup.sh` patches your local copy of the DeepStream sources and redistributes none of them. The tracker settings in `deepstream/` are changed from the SDK's, Copyright NVIDIA, Apache-2.0.
+
 ## AI Disclosure
 
 Written with Claude Code (Anthropic) under the author's direction; the author decides the design and reviews the results.
