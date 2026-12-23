@@ -1,0 +1,16 @@
+infer_fps: 10
+tracker: steady
+width: 1280
+height: 720
+outbox:
+  path: output/outbox.db
+  keep: 86400
+  retry_min: 1
+  retry_max: 60
+  max_rejects: 5
+outputs:
+  jsonl:
+    path: output/events.jsonl
+  webhook:
+    url: http://127.0.0.1:9000/events
+    timeout: 5
