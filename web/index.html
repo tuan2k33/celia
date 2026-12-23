@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>celia</title>
+<style>
+:root { --bg: #f4f5f7; --panel: #fff; --line: #d9dce3; --text: #1c2330; --dim: #667085; --accent: #2563eb; --ok: #16803c; --bad: #c0362c; --block: #eef2ff; --src: #ecfdf3; }
+@media (prefers-color-scheme: dark) { :root { --bg: #12151b; --panel: #1b2029; --line: #2e3542; --text: #e6e9ef; --dim: #98a2b3; --accent: #6ea8ff; --ok: #4ade80; --bad: #f87171; --block: #232b3d; --src: #1c2b25; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+header h1 { font-size: 16px; margin: 0; }
+.pill { padding: 2px 10px; border-radius: 99px; font-size: 12px; border: 1px solid currentColor; }
+.pill.on { color: var(--ok); } .pill.off { color: var(--bad); }
+.grow { flex: 1; }
+button, input, select { font: inherit; color: inherit; }
+button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.small { padding: 0 7px; }
+input[type=text] { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; min-width: 0; }
+main { padding: 16px; display: grid; gap: 16px; max-width: 1500px; margin: 0 auto; }
+section, .view > div { min-width: 0; }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 10px; }
+.graph { display: flex; align-items: center; gap: 0; overflow-x: auto; padding-bottom: 6px; }
+.sources { display: flex; flex-direction: column; gap: 6px; flex: none; }
+.block { border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; background: var(--block); white-space: nowrap; cursor: pointer; min-width: 112px; flex: none; }
+.block.sel { outline: 2px solid var(--accent); }
+.block b { display: block; font-size: 13px; }
+.block span { font-size: 12px; color: var(--dim); display: block; }
+.src { background: var(--src); display: flex; align-items: center; gap: 8px; cursor: default; min-width: 330px; }
+.src.unplugged { opacity: .55; background: transparent; border-style: dashed; }
+.src .url { max-width: 230px; overflow: hidden; text-overflow: ellipsis; }
+.arrow { color: var(--dim); padding: 0 6px; font-size: 18px; flex: none; }
+.add { display: flex; gap: 6px; }
+.add input { flex: 1; }
+table.props { border-collapse: collapse; margin-top: 12px; font-size: 13px; }
+table.props td { padding: 2px 14px 2px 0; vertical-align: top; word-break: break-all; }
+table.props td:first-child { color: var(--dim); white-space: nowrap; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; }
+@media (max-width: 900px) { .view { grid-template-columns: 1fr; } }
+.bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; align-items: center; }
+.stage { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000; overflow: hidden; border-radius: 8px; }
+.stage img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+.stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.stage .note { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #cbd5e1; }
+.side label { display: block; font-size: 12px; color: var(--dim); margin: 12px 0 4px; }
+.side label:first-child { margin-top: 0; }
+.side input[type=range] { width: 100%; }
+.side input[type=text] { width: 100%; }
+.row { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.row { cursor: pointer; } .row.on { color: var(--accent); font-weight: 600; }
+.row .name { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.row .num { font-variant-numeric: tabular-nums; color: var(--dim); }
+.hint { font-size: 12px; color: var(--dim); margin-top: 8px; }
+.err { color: var(--bad); font-size: 13px; min-height: 18px; margin-top: 6px; }
+pre { margin: 0; font-size: 12px; max-height: 180px; overflow: auto; white-space: pre-wrap; color: var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <h1>celia</h1>
+  <span id="pill" class="pill off">stopped</span>
+  <span id="total"></span>
+  <span class="grow"></span>
+  <button id="restart">Restart pipeline</button>
+  <button id="stop">Stop</button>
+</header>
+<main>
+  <section>
+    <h2>Pipeline</h2>
+    <div class="graph" id="graph"></div>
+    <div class="err" id="err"></div>
+    <table class="props" id="props"></table>
+  </section>
+  <section>
+    <h2>View</h2>
+    <div class="view">
+      <div>
+        <div class="bar" id="tabs"></div>
+        <div class="stage" id="stage">
+          <img id="video" alt="">
+          <canvas id="canvas"></canvas>
+          <div class="note" id="note">waiting for the pipeline…</div>
+        </div>
+        <div class="hint" id="hint"></div>
+      </div>
+      <div class="side">
+        <label>Score threshold <b id="confv"></b></label>
+        <input type="range" id="conf" min="0.05" max="0.95" step="0.01">
+        <label>Classes counted (comma-separated, empty = all)</label>
+        <input type="text" id="classes">
+        <label>Lines and zones</label>
+        <div id="shapes"></div>
+      </div>
+    </div>
+  </section>
+  <section>
+    <h2>Pipeline log</h2>
+    <pre id="log"></pre>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const h = (tag, attrs = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) k.startsWith("on") ? e.addEventListener(k.slice(2), v) : k === "class" ? e.className = v : e.setAttribute(k, v);
+  for (const k of kids) e.append(k);
+  return e;
+};
+let state = null, cfg = null, busy = false, sel = null, view = location.hash.startsWith("#cam") ? +location.hash.slice(4) : -1, tool = null, draft = null, wasLive = false, editing = false, picked = null, drag = null, down = false;
+
+async function post(path, body) {
+  busy = true;
+  try {
+    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+    const j = await r.json();
+    $("err").textContent = j.error || "";
+    return !j.error;
+  } catch (e) { $("err").textContent = String(e); return false; }
+  finally { busy = false; poll(); }
+}
+const save = keys => post("/api/config", Object.fromEntries(keys.map(k => [k, cfg[k]])));
+
+async function poll() {
+  if (busy) return;
+  try { state = await (await fetch("/api/state")).json(); } catch (e) { return; }
+  if (!editing && !draft && !drag) cfg = state.config;
+  if (!down) render();  // a redraw between press and release would swallow the click
+}
+
+function render() {
+  const st = state.status, live = !!st;
+  $("pill").textContent = live ? "running" : state.running ? "starting" : "stopped";
+  $("pill").className = "pill " + (live ? "on" : "off");
+  $("total").textContent = live ? st.cams.map(i => `cam${i} ${st.per_cam[i].fps} fps`).join(" · ") : "";
+  if (live && !wasLive) $("video").src = "/stream?" + Date.now();
+  wasLive = live;
+  $("note").style.display = live ? "none" : "flex";
+  $("note").textContent = state.running ? "starting the pipeline…" : "the pipeline is stopped";
+  $("log").textContent = state.log.join("\n");
+  if (view >= 0 && !(live && st.cams.includes(view))) setView(-1);
+
+  const g = $("graph");
+  g.replaceChildren();
+  const plugged = cfg.enabled.filter(Boolean).length;
+  const sources = h("div", { class: "sources" });
+  cfg.urls.forEach((url, i) => {
+    const s = live && st.per_cam[i];
+    sources.append(h("div", { class: "block src" + (cfg.enabled[i] ? "" : " unplugged") },
+      h("div", { class: "grow" }, h("b", {}, `cam${i}` + (s ? ` · ${s.fps} fps · ${s.objects} obj` : cfg.enabled[i] ? "" : " · unplugged")), h("span", { class: "url", title: url }, url)),
+      h("button", { onclick: () => { if (!cfg.enabled[i] && plugged >= state.batch) return $("err").textContent = `the engine takes ${state.batch} cameras at most`;
+                                     cfg.enabled[i] = !cfg.enabled[i]; save(["urls", "enabled", "lines", "zones"]); } }, cfg.enabled[i] ? "Unplug" : "Plug in"),
+      h("button", { class: "small", title: "remove this source and its lines", onclick: () => { if (!confirm(`Remove cam${i} and its lines and zones? The cameras after it are renumbered.`)) return;
+        for (const k of ["urls", "enabled", "lines", "zones"]) cfg[k].splice(i, 1); save(["urls", "enabled", "lines", "zones"]); } }, "×")));
+  });
+  const input = h("input", { type: "text", placeholder: "rtsp://user:pass@host:554/…", onfocus: () => editing = true, onblur: () => editing = false });
+  input.value = window.newUrl || "";
+  input.addEventListener("input", () => window.newUrl = input.value);
+  sources.append(h("div", { class: "add" }, input, h("button", { onclick: () => {
+    const url = (window.newUrl || "").trim();
+    if (!url) return;
+    cfg.urls.push(url); cfg.enabled.push(plugged < state.batch); cfg.lines.push({}); cfg.zones.push({});
+    window.newUrl = ""; save(["urls", "enabled", "lines", "zones"]);
+  } }, "Add source")));
+  g.append(sources);
+  const facts = b => ({ nvstreammux: `batch ${b.props["batch-size"]} · ${b.props.width}×${b.props.height}`, nvinfer: `conf ${st.live.conf} · every ${b.props.interval + 1} frames`,
+    nvtracker: "NvSORT", nvdsanalytics: `${Object.values(st.live.lines).reduce((n, o) => n + Object.keys(o).length, 0)} lines · ${Object.values(st.live.zones).reduce((n, o) => n + Object.keys(o).length, 0)} zones`,
+    nvmultistreamtiler: `${b.props.rows}×${b.props.columns} · ${b.props.width}×${b.props.height}`, nvjpegenc: `quality ${b.props.quality}`, tcpserversink: `MJPEG :${b.props.port}` })[b.kind] || "";
+  for (const b of live ? st.graph : []) {
+    g.append(h("div", { class: "arrow" }, "→"), h("div", { class: "block" + (sel === b.name ? " sel" : ""), onclick: () => { sel = sel === b.name ? null : b.name; render(); } }, h("b", {}, b.kind), h("span", {}, facts(b) || b.name)));
+  }
+  if (!live) g.append(h("div", { class: "arrow" }, "→"), h("div", { class: "block" }, h("b", {}, "pipeline"), h("span", {}, state.running ? "starting…" : "stopped")));
+  const p = $("props");
+  p.replaceChildren();
+  const b = live && st.graph.find(b => b.name === sel);
+  if (b) for (const [k, v] of [["element", `${b.kind} "${b.name}"`], ...Object.entries(b.props)]) p.append(h("tr", {}, h("td", {}, k), h("td", {}, String(v))));
+
+  const tabs = $("tabs");
+  tabs.replaceChildren(h("button", { class: view < 0 ? "active" : "", onclick: () => setView(-1) }, "All"));
+  for (const i of live ? st.cams : []) tabs.append(h("button", { class: view === i ? "active" : "", onclick: () => setView(i) }, `cam${i}`));
+  if (view >= 0) {
+    tabs.append(h("span", { class: "grow" }), h("button", { class: tool === "line" ? "active" : "", onclick: () => setTool("line") }, "Draw line"),
+      h("button", { class: tool === "zone" ? "active" : "", onclick: () => setTool("zone") }, "Draw zone"));
+    if (shape()) tabs.append(h("button", { onclick: removePicked }, `Delete ${picked.name}`));
+  }
+  $("hint").textContent = view < 0 ? "Pick a camera to draw on it." : tool === "line" ? "Drag from one end of the line to the other. Objects crossing to the right-hand side of the arrow count as the line's name, the other way as name-back."
+    : tool === "zone" ? "Click each corner; double-click (or click the first corner) to close the zone. Esc cancels." : shape() ? "Drag a round handle to move that point, drag the shape itself to move all of it. Delete key or the Delete button removes it."
+    : "Click a line or zone to select it, then drag it or its handles. Draw line / Draw zone adds a new one.";
+
+  if (document.activeElement !== $("conf")) { $("conf").value = cfg.conf; $("confv").textContent = cfg.conf.toFixed(2); }
+  if (document.activeElement !== $("classes")) $("classes").value = cfg.classes.join(", ");
+  const list = $("shapes");
+  list.replaceChildren();
+  for (const i of view >= 0 ? [view] : cfg.urls.map((_, i) => i)) {
+    const s = live && st.per_cam[i] || { lines: {}, zones: {} };
+    for (const [kind, key] of [["line", "lines"], ["zone", "zones"]]) for (const name of Object.keys(cfg[key][i])) {
+      const count = kind === "line" ? `${s.lines[name] ?? "–"} / back ${s.lines[name + "-back"] ?? "–"}` : `${s.zones[name] ?? "–"} inside`;
+      const on = picked && view === i && picked.key === key && picked.name === name;
+      list.append(h("div", { class: "row" + (on ? " on" : ""), title: "select on the picture", onclick: () => { view = i; tool = null; picked = { key, name }; history.replaceState(null, "", "#cam" + i); render(); } },
+        h("span", { class: "name" }, `cam${i} · ${kind} ${name}`), h("span", { class: "num" }, count),
+        h("button", { class: "small", title: "delete", onclick: e => { e.stopPropagation(); delete cfg[key][i][name]; picked = null; save(["lines", "zones"]); } }, "×")));
+    }
+  }
+  if (!list.children.length) list.append(h("div", { class: "hint" }, "none yet"));
+  layout(); draw();
+}
+
+const shape = () => picked && view >= 0 && cfg && cfg[picked.key][view] && cfg[picked.key][view][picked.name];
+function removePicked() { if (!shape()) return; delete cfg[picked.key][view][picked.name]; picked = null; save(["lines", "zones"]); }
+function setView(i) { picked = null; view = i; history.replaceState(null, "", i < 0 ? "#" : "#cam" + i); tool = null; draft = null; if (state) render(); }
+function setTool(t) { tool = tool === t ? null : t; draft = null; picked = null; render(); }
+
+function layout() {
+  const img = $("video"), st = state.status;
+  if (view < 0 || !st) { Object.assign(img.style, { width: "100%", height: "100%", left: "0", top: "0" }); return; }
+  const n = st.cams.length, cols = Math.ceil(Math.sqrt(n)), rows = Math.ceil(n / cols), pad = st.cams.indexOf(view);
+  Object.assign(img.style, { width: cols * 100 + "%", height: rows * 100 + "%", left: -(pad % cols) * 100 + "%", top: -Math.floor(pad / cols) * 100 + "%" });
+}
+
+function draw() {
+  const c = $("canvas"), st = state && state.status;
+  c.width = st ? st.width : 1280; c.height = st ? st.height : 720;
+  const x = c.getContext("2d");
+  x.clearRect(0, 0, c.width, c.height);
+  c.style.cursor = tool ? "crosshair" : drag ? "grabbing" : "pointer";
+  if (view < 0 || !cfg) return;
+  x.lineWidth = 3; x.font = "22px system-ui"; x.lineJoin = "round";
+  const label = (text, px, py) => { x.fillStyle = "rgba(0,0,0,.65)"; x.fillRect(px, py - 22, x.measureText(text).width + 12, 28); x.fillStyle = "#fff"; x.fillText(text, px + 6, py); };
+  const line = (p, name, color) => {
+    x.strokeStyle = color; x.beginPath(); x.moveTo(p[0], p[1]); x.lineTo(p[2], p[3]); x.stroke();
+    const mx = (p[0] + p[2]) / 2, my = (p[1] + p[3]) / 2, k = 40 / Math.max(1, Math.hypot(p[2] - p[0], p[3] - p[1])), nx = -(p[3] - p[1]) * k, ny = (p[2] - p[0]) * k;
+    x.beginPath(); x.moveTo(mx, my); x.lineTo(mx + nx, my + ny); x.stroke();
+    x.beginPath(); x.arc(mx + nx, my + ny, 6, 0, 7); x.fillStyle = color; x.fill();
+    if (name) label(name, p[0] + 8, p[1] - 10);
+  };
+  const zone = (p, name, color, open) => {
+    x.strokeStyle = color; x.beginPath(); x.moveTo(p[0], p[1]);
+    for (let i = 2; i < p.length; i += 2) x.lineTo(p[i], p[i + 1]);
+    if (!open) { x.closePath(); x.fillStyle = "rgba(250,204,21,.15)"; x.fill(); }
+    x.stroke();
+    if (name) label(name, p[0] + 8, p[1] - 10);
+  };
+  const is = (key, name) => picked && picked.key === key && picked.name === name;
+  for (const [name, p] of Object.entries(cfg.lines[view] || {})) line(p, name, is("lines", name) ? "#fb7185" : "#38bdf8");
+  for (const [name, p] of Object.entries(cfg.zones[view] || {})) zone(p, name, is("zones", name) ? "#fb7185" : "#facc15");
+  const sp = shape();
+  for (let i = 0; sp && i < sp.length; i += 2) { x.beginPath(); x.arc(sp[i], sp[i + 1], 10, 0, 7); x.fillStyle = "#fff"; x.fill(); x.strokeStyle = "#fb7185"; x.stroke(); }
+  if (draft && tool === "line") line(draft, "", "#fb7185");
+  if (draft && tool === "zone") zone(draft.concat(draft.cursor || []), "", "#fb7185", true);
+}
+
+const at = e => { const c = $("canvas"), r = c.getBoundingClientRect(); return [Math.round((e.clientX - r.left) / r.width * c.width), Math.round((e.clientY - r.top) / r.height * c.height)]; };
+const fresh = (kind, key) => { for (let n = 1; ; n++) if (!(kind + n in cfg[key][view])) return kind + n; };
+function finishZone() {
+  const points = draft.slice();
+  draft = null;
+  if (points.length >= 6) { cfg.zones[view][fresh("zone", "zones")] = points; save(["lines", "zones"]); }
+  draw();
+}
+const segment = (p, a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1))); return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); };
+const inside = (p, q) => { let r = false; for (let i = 0, j = q.length - 2; i < q.length; j = i, i += 2) if ((q[i + 1] > p[1]) !== (q[j + 1] > p[1]) && p[0] < (q[j] - q[i]) * (p[1] - q[i + 1]) / (q[j + 1] - q[i + 1]) + q[i]) r = !r; return r; };
+function hit(p) {  // -> { key, name, point }: point is the index of the handle under the cursor, -1 for the body of the shape
+  const all = [["lines", cfg.lines[view] || {}], ["zones", cfg.zones[view] || {}]];
+  for (const [key, shapes] of all) for (const [name, q] of Object.entries(shapes)) for (let i = 0; i < q.length; i += 2) if (Math.hypot(p[0] - q[i], p[1] - q[i + 1]) < 18) return { key, name, point: i };
+  for (const [name, q] of Object.entries(all[0][1])) if (segment(p, q, q.slice(2)) < 14) return { key: "lines", name, point: -1 };
+  for (const [name, q] of Object.entries(all[1][1])) if (inside(p, q)) return { key: "zones", name, point: -1 };
+  return null;
+}
+window.addEventListener("mousedown", () => down = true, true);
+window.addEventListener("mouseup", () => { down = false; }, true);
+$("canvas").addEventListener("mousedown", e => {
+  if (view < 0) return;
+  if (!tool) {
+    const found = hit(at(e));
+    picked = found && { key: found.key, name: found.name };
+    drag = found && { point: found.point, last: at(e), moved: false };
+    return draw();
+  }
+  const p = at(e);
+  if (tool === "line") draft = [...p, ...p];
+  else if (!draft) draft = p;
+  else if (draft.length >= 6 && Math.hypot(p[0] - draft[0], p[1] - draft[1]) < 20) finishZone();
+  else draft.push(...p);
+  draw();
+});
+$("canvas").addEventListener("mousemove", e => {
+  if (drag && shape()) {
+    const p = at(e), q = shape(), dx = p[0] - drag.last[0], dy = p[1] - drag.last[1];
+    for (let i = 0; i < q.length; i += 2) if (drag.point < 0 || drag.point === i) { q[i] += dx; q[i + 1] += dy; }
+    drag.last = p; drag.moved = drag.moved || dx || dy;
+    return draw();
+  }
+  if (!draft) return;
+  const p = at(e);
+  if (tool === "line") { draft[2] = p[0]; draft[3] = p[1]; } else draft.cursor = p;
+  draw();
+});
+window.addEventListener("mouseup", () => {
+  if (drag) { const moved = drag.moved; drag = null; if (moved) save(["lines", "zones"]); else render(); return; }
+  if (tool !== "line" || !draft) return;
+  const p = draft;
+  draft = null;
+  if (Math.hypot(p[2] - p[0], p[3] - p[1]) > 20) { cfg.lines[view][fresh("line", "lines")] = p; save(["lines", "zones"]); }
+  draw();
+});
+$("canvas").addEventListener("dblclick", () => { if (tool === "zone" && draft) { draft.splice(-2); finishZone(); } });
+window.addEventListener("keydown", e => {
+  if (e.key === "Escape") { draft = null; picked = null; render(); }
+  if ((e.key === "Delete" || e.key === "Backspace") && !["INPUT", "TEXTAREA"].includes(document.activeElement.tagName) && shape()) { e.preventDefault(); removePicked(); }
+});
+$("conf").addEventListener("input", () => $("confv").textContent = (+$("conf").value).toFixed(2));
+$("conf").addEventListener("change", () => { cfg.conf = +$("conf").value; $("conf").blur(); save(["conf"]); });
+$("classes").addEventListener("focus", () => editing = true);
+$("classes").addEventListener("blur", () => editing = false);
+$("classes").addEventListener("change", () => { cfg.classes = $("classes").value.split(",").map(s => s.trim()).filter(Boolean); $("classes").blur(); save(["classes"]); });
+$("restart").addEventListener("click", () => post("/api/restart"));
+$("stop").addEventListener("click", () => post("/api/stop"));
+$("video").addEventListener("error", () => setTimeout(() => { if (state && state.status) $("video").src = "/stream?" + Date.now(); }, 2000));
+poll();
+setInterval(poll, 1000);
+</script>
+</body>
+</html>

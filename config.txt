@@ -1,0 +1,41 @@
+# Read by app.py; web.py rewrites this file. [model] conf, [count] classes and the [camN] lines and zones can be edited while the pipeline runs.
+[sources]
+urls =
+    rtspt://127.0.0.1:8554/cam0
+    rtspt://127.0.0.1:8554/cam1
+    rtspt://127.0.0.1:8554/cam2
+    rtspt://127.0.0.1:8554/cam3
+
+[model]
+dir = weight/yolo26n-motion
+conf = 0.25
+
+[count]
+classes = truck
+
+# line.<name> = x1, y1, x2, y2 in [pipeline] width x height pixels. <name> counts the objects that cross it towards the right-hand side
+# of the arrow from point 1 to point 2, <name>-back the other way. zone.<name> = x1, y1, x2, y2, x3, y3, ... counts the objects inside.
+[cam0]
+enabled = 1
+line.line1 = 221, 375, 580, 375
+line.line2 = 691, 348, 846, 315
+zone.zone1 = 715, 470, 1015, 398, 1259, 524, 774, 643
+
+[cam1]
+enabled = 1
+line.road = 150, 450, 1130, 450
+
+[cam2]
+enabled = 1
+line.road = 100, 420, 1180, 420
+
+[cam3]
+enabled = 1
+line.road = 100, 420, 1180, 420
+
+[pipeline]
+width = 1280
+height = 720
+infer_interval = 4
+run_seconds = 40
+output_file = output/test.mp4
