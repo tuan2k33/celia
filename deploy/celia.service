@@ -1,0 +1,19 @@
+[Unit]
+Description=celia
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=celia
+WorkingDirectory=/opt/celia
+EnvironmentFile=/etc/celia.env
+Environment=MALLOC_ARENA_MAX=2
+ExecStart=/bin/bash -c 'source deepstream/env.sh && exec .venv/bin/python -m celia run --restart-on-change'
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=180
+KillSignal=SIGINT
+
+[Install]
+WantedBy=multi-user.target
