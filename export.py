@@ -13,10 +13,10 @@ A box whose centre is on the mask gets `boost` added to the logit of its score: 
     python export.py classifier.onnx --classifier labels.txt [--name NAME] [--batch 16] [--color bgr] [--scale 1] [--offsets 0 0 0]
     -> weight/<name>/ : the same, for a second model. The ONNX takes one float32 image [B,3,H,W] and every output is probabilities [B,n]; line i of
 labels.txt names the n values of output i, separated by ';'. A pair `no_<x>;<x>` is the attribute <x> with its probability, anything else a choice.
-    python export.py weight/dfine_n_coco.pt --dfine [--batch 4] [--size 384 640] [--name NAME]
+    python export.py weight/dfine_n_coco.pt --dfine [--batch 4] [--size 384 640] [--name NAME] [--queries 300] [--layers 3] [--pixel-anchors]
     -> weight/dfine-n/ : the same as --plain, from D-FINE-seg detection weights (downloaded when missing). Needs a venv with `dfine-seg`, not ultralytics.
 The network is FP16; the boxes, scores and classes of `detections` are put together in FP32. The engine is run once at batch 1 and at --batch, and
-removed if it gives NaN or inf."""
+removed if it gives NaN or inf. --queries is also the rows of `detections`."""
 import argparse, json, math, subprocess, sys
 from pathlib import Path
 
@@ -191,6 +191,14 @@ def chain(first, second, prefix):
     return first
 
 
+def size_anchors(decoder, size, trained=640):
+    """the decoder's anchors are fractions of the input: give them the pixels they had at the trained size"""
+    anchors = decoder.anchors.sigmoid()
+    anchors[..., 2:] *= anchors.new_tensor([trained / size[1], trained / size[0]])
+    decoder.valid_mask.copy_(((anchors > decoder.eps) & (anchors < 1 - decoder.eps)).all(-1, keepdim=True))
+    decoder.anchors.copy_(torch.where(decoder.valid_mask, torch.logit(anchors), torch.inf))
+
+
 def dfine(a):
     from dfine_seg.api.ckpt import load_and_describe
     from dfine_seg.api.coco_names import COCO_NAMES
@@ -208,8 +216,15 @@ def dfine(a):
     out.mkdir(parents=True, exist_ok=True)
 
     network = prepare_model(spec, state, "cuda")
+    decoder = network.decoder
+    layers = a.layers or decoder.decoder.eval_idx + 1
+    assert 1 <= layers <= decoder.decoder.eval_idx + 1, f"--layers: 1 to {decoder.decoder.eval_idx + 1}"
+    decoder.decoder.eval_idx = layers - 1
+    decoder.num_queries = a.queries
+    if a.pixel_anchors:
+        size_anchors(decoder, a.size)
     model = Raw(network).eval()
-    post = Detections(DFINEPostProcessor(classes), tuple(a.size))
+    post = Detections(DFINEPostProcessor(classes, a.queries), tuple(a.size))
     path, tail, batch = out / "model.onnx", out / "post.onnx", {0: "B"}
     image = torch.zeros(2, 3, *a.size, device="cuda")
     with torch.no_grad():
@@ -275,6 +290,9 @@ if __name__ == "__main__":
     ap.add_argument("--classifier", metavar="LABELS")
     ap.add_argument("--name")
     ap.add_argument("--dfine", action="store_true", help="D-FINE-seg detection weights")
+    ap.add_argument("--queries", type=int, default=300, help="D-FINE: boxes the decoder works on, and rows of `detections`")
+    ap.add_argument("--layers", type=int, help="D-FINE: decoder layers kept (all of them)")
+    ap.add_argument("--pixel-anchors", action="store_true", help="D-FINE: anchors as large in pixels as at the trained 640, for other sizes")
     ap.add_argument("--out", help="folder to hold weight/<name>/ of a classifier")
     ap.add_argument("--color", choices=["rgb", "bgr"], default="rgb")
     ap.add_argument("--scale", type=float, default=1)
