@@ -12,7 +12,11 @@ A box whose centre is on the mask gets `boost` added to the logit of its score: 
 --plain leaves the background out: weight/<name>/, the same `image` and `detections`, no state, so no rate.
     python export.py classifier.onnx --classifier labels.txt [--name NAME] [--batch 16] [--color bgr] [--scale 1] [--offsets 0 0 0]
     -> weight/<name>/ : the same, for a second model. The ONNX takes one float32 image [B,3,H,W] and every output is probabilities [B,n]; line i of
-labels.txt names the n values of output i, separated by ';'. A pair `no_<x>;<x>` is the attribute <x> with its probability, anything else a choice."""
+labels.txt names the n values of output i, separated by ';'. A pair `no_<x>;<x>` is the attribute <x> with its probability, anything else a choice.
+    python export.py weight/dfine_n_coco.pt --dfine [--batch 4] [--size 384 640] [--name NAME]
+    -> weight/dfine-n/ : the same as --plain, from D-FINE-seg detection weights (downloaded when missing). Needs a venv with `dfine-seg`, not ultralytics.
+The backbone and the encoder are FP16, the decoder FP32: in FP16 TensorRT rounds differently in each batch row, the choice of the 300 queries then
+differs, and one image gives other detections in another row."""
 import argparse, json, math, subprocess, sys
 from pathlib import Path
 
@@ -140,7 +144,7 @@ def half(src, dst):
             n.input[:] = [o.name + "_fp16" if i == o.name else i for i in n.input]
             n.output[:] = [o.name + "_fp16" if i == o.name else i for i in n.output]
         nodes.append(h.make_node("Cast", [o.name + "_fp16"], [o.name], to=T.FLOAT))
-        outputs.append(h.make_tensor_value_info(o.name, T.FLOAT, ["B", o.type.tensor_type.shape.dim[-1].dim_value]))
+        outputs.append(h.make_tensor_value_info(o.name, T.FLOAT, ["B", *[d.dim_value for d in o.type.tensor_type.shape.dim[1:]]]))
     size = [d.dim_value for d in image.type.tensor_type.shape.dim[1:]]
     keep = [h.make_tensor_value_info(image.name, T.FLOAT, ["B", *size])]
     del g.node[:], g.input[:], g.output[:], g.value_info[:]
@@ -149,6 +153,96 @@ def half(src, dst):
     g.output.extend(outputs)
     onnx.save(model, dst)
     return image.name, size, len(outputs)
+
+
+class Features(torch.nn.Module):
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, image):
+        return tuple(self.model.encoder(self.model.backbone(image)))
+
+
+class Decoder(torch.nn.Module):
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, *features):
+        out = self.model.decoder(list(features))
+        return out["pred_logits"], out["pred_boxes"]
+
+
+class Detections(torch.nn.Module):
+    def __init__(self, post, size):
+        super().__init__()
+        self.post, self.size = post, size
+
+    def forward(self, logits, boxes):
+        cls, box, score = self.post({"pred_logits": logits, "pred_boxes": boxes}, *self.size)
+        return torch.cat([box, score.unsqueeze(2), cls.unsqueeze(2).float()], 2)
+
+
+def chain(first, second, prefix):
+    """appends `second`, whose inputs are outputs of `first` by name; every other name of `second` gets `prefix`"""
+    keep = {t.name for t in (*second.graph.input, *second.graph.output)}
+    name = lambda n: n if n in keep or not n else prefix + n
+    for n in second.graph.node:
+        n.name = name(n.name)
+        n.input[:], n.output[:] = [name(i) for i in n.input], [name(o) for o in n.output]
+    for i in second.graph.initializer:
+        i.name = name(i.name)
+    first.graph.node.extend(second.graph.node)
+    first.graph.initializer.extend(second.graph.initializer)
+    del first.graph.output[:]
+    first.graph.output.extend(second.graph.output)
+    return first
+
+
+def dfine(a):
+    from dfine_seg.api.ckpt import load_and_describe
+    from dfine_seg.api.coco_names import COCO_NAMES
+    from dfine_seg.dl.export import DFINEPostProcessor, prepare_model
+    from dfine_seg.model.utils import ensure_pretrained
+
+    weights = Path(ensure_pretrained(a.weights))
+    state, spec = load_and_describe(weights)
+    assert spec["task"] in ("detect", "segment"), f"{weights}: a {spec['task']} checkpoint, not a detector"
+    spec.update(task="detect", img_size=tuple(a.size))
+    classes = spec["num_classes"]
+    names = spec["names"] or (COCO_NAMES if classes == len(COCO_NAMES) else None)
+    assert names, f"{weights}: no class names in the checkpoint for its {classes} classes"
+    out = weights.parent / (a.name or f"dfine-{spec['model_name']}")
+    out.mkdir(parents=True, exist_ok=True)
+
+    model = prepare_model(spec, state, "cuda")
+    post = Detections(DFINEPostProcessor(classes), tuple(a.size))
+    path, parts = out / "model.onnx", [out / f"{p}.onnx" for p in ("features", "decoder", "post")]
+    image = torch.zeros(2, 3, *a.size, device="cuda")
+    with torch.no_grad():
+        features = Features(model)(image)
+        logits, boxes = Decoder(model)(*features)
+        maps = [f"features{i}" for i in range(len(features))]
+        for part, module, inputs, take, give in ((parts[0], Features(model), (image,), ["image"], maps),
+                                                 (parts[1], Decoder(model), features, maps, ["logits", "boxes"]),
+                                                 (parts[2], post, (logits, boxes), ["logits", "boxes"], ["detections"])):
+            torch.onnx.export(module.eval(), inputs, str(part), dynamo=False, opset_version=19, input_names=take, output_names=give,
+                              dynamic_axes={n: {0: "B"} for n in take + give})
+    half(parts[0], parts[0])
+    det = chain(chain(onnx.load(parts[0]), onnx.load(parts[1]), "decoder/"), onnx.load(parts[2]), "post/")
+    for part in parts:
+        part.unlink()
+    del det.graph.output[:]
+    det.graph.output.append(h.make_tensor_value_info("detections", T.FLOAT, ["B", post.post.num_top_queries, 6]))
+    assert not any(n.op_type == "GridSample" for n in det.graph.node), "TensorRT mis-executes GridSample here (NVIDIA/TensorRT#4813)"
+    onnx.checker.check_model(det)
+    onnx.save(det, path)
+
+    n = a.batch or 4
+    (out / "model.json").write_text(json.dumps({"batch": n, "size": list(a.size), "parser": "NvDsInferParseYolo"}))
+    (out / "labels.txt").write_text("\n".join(names[i] for i in range(classes)) + "\n")
+    engine(out, lambda b: f"image:{b}x3x{a.size[0]}x{a.size[1]}", n)
 
 
 def engine(path, shapes, batch):
@@ -178,6 +272,7 @@ if __name__ == "__main__":
     ap.add_argument("--batch", type=int, help="the most cameras (a detector, 4) or objects (a classifier, 16) per call")
     ap.add_argument("--classifier", metavar="LABELS")
     ap.add_argument("--name")
+    ap.add_argument("--dfine", action="store_true", help="D-FINE-seg detection weights")
     ap.add_argument("--out", help="folder to hold weight/<name>/ of a classifier")
     ap.add_argument("--color", choices=["rgb", "bgr"], default="rgb")
     ap.add_argument("--scale", type=float, default=1)
@@ -192,6 +287,8 @@ if __name__ == "__main__":
     a = ap.parse_args()
     if a.classifier:
         sys.exit(classifier(a))
+    if a.dfine:
+        sys.exit(dfine(a))
     from ultralytics import YOLO
 
     a.batch = a.batch or 4
