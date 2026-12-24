@@ -5,6 +5,8 @@ from urllib.parse import unquote, urlparse
 
 from .cascade import second_models
 
+RESIZE = {"letterbox": 1, "stretch": 0}
+
 
 def plan(config):
     """-> cameras in pad order, the model's model.json, its labels, problems; with no camera in the first, nothing can run"""
@@ -35,6 +37,8 @@ def plan(config):
         fatal.append(f"{len(cameras)} enabled cameras, the engine of {models[0]} takes {batch}")
     if fps != int(fps):
         fatal.append(f"system.yaml: infer_fps: must be a whole number to run, not {fps:g}")
+    if meta.get("resize", "letterbox") not in tuple(RESIZE):
+        fatal.append(f"weight/{models[0]}/model.json: resize: letterbox or stretch, not {meta['resize']!r}")
     if "rate" in meta and meta["rate"] != fps:
         fatal.append(f"system.yaml: infer_fps: {fps:g}, but the background of {models[0]} was exported for {meta['rate']:g} (export.py --rate)")
     try:
@@ -42,6 +46,12 @@ def plan(config):
     except (OSError, ValueError, KeyError, TypeError) as e:
         fatal.append(f"a second model cannot be used, export it again with export.py --classifier: {e}")
     return ([] if fatal else cameras), meta, labels, problems + fatal
+
+
+def resize_config(meta):
+    """-> the lines of nvinfer's [property] for model.json "resize": "letterbox" (the default) keeps the aspect ratio and pads both sides,
+    "stretch" fills the network's input"""
+    return f"maintain-aspect-ratio={RESIZE[meta.get('resize', 'letterbox')]}\nsymmetric-padding=1"
 
 
 def tracker_config(template, fps):

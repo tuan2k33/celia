@@ -1,7 +1,7 @@
 """YOLO26 weights + a background model -> one TensorRT engine laid out for nvinfer.
     python export.py weight/yolo26n.pt [--batch 4] [--size 384 640] [--boost 0.5] [--rate 5] [--form 5] [--cap 600] [--thr 25]
     -> weight/<name>-motion/ : model.onnx, model.engine, model.json, labels.txt
-Inputs: `image` float32 [B,3,H,W] RGB 0..1, already letterboxed by nvinfer; `state` float32 [B,8,H/2,W/2], the memory of the camera in that row
+Inputs: `image` float32 [B,3,H,W] RGB 0..1, already letterboxed by nvinfer ("resize" of model.json can ask for stretched); `state` float32 [B,8,H/2,W/2], the memory of the camera in that row
 (zeros at the start; the patched nvinfer of deepstream/ keeps one per camera). Outputs: `detections` [B,300,6] x1 y1 x2 y2 score class in network pixels,
 `state_out`, `mask` float16 [B,1,H/2,W/2] (1 = differs from the background).
 State channels: 0-2 background RGB, 3 its weight (inferences it has been seen for, at most `cap`), 4-6 candidate RGB, 7 candidate count.
@@ -13,8 +13,8 @@ A box whose centre is on the mask gets `boost` added to the logit of its score: 
     python export.py classifier.onnx --classifier labels.txt [--name NAME] [--batch 16] [--color bgr] [--scale 1] [--offsets 0 0 0]
     -> weight/<name>/ : the same, for a second model. The ONNX takes one float32 image [B,3,H,W] and every output is probabilities [B,n]; line i of
 labels.txt names the n values of output i, separated by ';'. A pair `no_<x>;<x>` is the attribute <x> with its probability, anything else a choice.
-    python export.py weight/dfine_n_coco.pt --dfine [--batch 4] [--size 384 640] [--name NAME] [--queries 300] [--layers 3] [--pixel-anchors] [--relu]
-    -> weight/dfine-n/ : the same as --plain, from D-FINE-seg detection weights (downloaded when missing). Needs a venv with `dfine-seg`, not ultralytics.
+    python export.py weight/dfine_n_coco.pt --dfine [--batch 4] [--size 384 640] [--name NAME] [--resize stretch] [--queries 300] [--layers 3] [--pixel-anchors] [--relu]
+    -> weight/dfine-n/ : the same as --plain but for frames stretched to --size, as D-FINE was trained ("resize" of model.json), from D-FINE-seg detection weights (downloaded when missing). Needs a venv with `dfine-seg`, not ultralytics.
 The network is FP16 but for the encoder's first FPN block, where TensorRT 11.5 built engines that give NaN at batch 1; the boxes, scores and classes of `detections` are put together in FP32. The engine is run once at batch 1 and at --batch, and
 removed if it gives NaN or inf. --queries is also the rows of `detections`."""
 import argparse, json, math, subprocess, sys
@@ -315,7 +315,7 @@ def dfine(a):
     onnx.save(det, path)
 
     n = a.batch or 4
-    (out / "model.json").write_text(json.dumps({"batch": n, "size": list(a.size), "parser": "NvDsInferParseYolo"}))
+    (out / "model.json").write_text(json.dumps({"batch": n, "size": list(a.size), "parser": "NvDsInferParseYolo", "resize": a.resize}))
     (out / "labels.txt").write_text("\n".join(names[i] for i in range(classes)) + "\n")
     shapes = lambda b: f"image:{b}x3x{a.size[0]}x{a.size[1]}"
     engine(out, shapes, n)
@@ -363,6 +363,7 @@ if __name__ == "__main__":
     ap.add_argument("--classifier", metavar="LABELS")
     ap.add_argument("--name")
     ap.add_argument("--dfine", action="store_true", help="D-FINE-seg detection weights")
+    ap.add_argument("--resize", choices=["stretch", "letterbox"], default="stretch", help="D-FINE: how nvinfer fits a frame into --size (model.json)")
     ap.add_argument("--queries", type=int, default=300, help="D-FINE: boxes the decoder works on, and rows of `detections`")
     ap.add_argument("--layers", type=int, help="D-FINE: decoder layers kept (all of them)")
     ap.add_argument("--pixel-anchors", action="store_true", help="D-FINE: anchors as large in pixels as at the trained 640, for other sizes")

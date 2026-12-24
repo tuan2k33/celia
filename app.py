@@ -9,6 +9,8 @@ from pathlib import Path
 
 from pyservicemaker import BatchMetadataOperator, Pipeline, Probe
 
+from celia.feed import resize_config
+
 HERE = Path(__file__).resolve().parent
 TRACKER_LIB = os.environ["DS_ROOT"] + "/lib/libnvds_nvmultiobjecttracker.so"
 ap = argparse.ArgumentParser()
@@ -53,8 +55,7 @@ model-color-format=0
 network-type=0
 num-detected-classes={len(names)}
 infer-dims=3;{meta['size'][0]};{meta['size'][1]}
-maintain-aspect-ratio=1
-symmetric-padding=1
+{resize_config(meta)}
 cluster-mode=4
 gie-unique-id=1
 output-tensor-meta={int(bool(a.masks))}
