@@ -18,7 +18,7 @@ Works on 4 local RTSP cameras with 5 s chunks, 161 s at most (2026-12-23): 0 fra
 ## Next
 
 1. A real camera, plain H.264 with a key frame every 2 seconds.
-2. Pick the detector: D-FINE N (640x640 stretched, fully FP16) is an option beside YOLO26n, which stays the default. Still open: track IDs seen by eye on video, a real camera, long runs, and D-FINE with a second-stage classifier.
+2. Pick the detector: D-FINE N (640x640 stretched, fully FP16) is an option beside YOLO26n, which stays the default. Boxes and track IDs of D-FINE N looked fine to the user on `road.mp4` (2026-12-24). A faster cut, `--layers 2 --queries 100`: 5.36 ms and 43.8 mAP against 6.20 ms and 45.3 (batch 4, first 1000 val images), weaker on crowds (26.7 against 30.5), not run in celia yet. Still open: a real camera, long runs, and D-FINE with a second-stage classifier.
 3. Models for helmet, phone and role; the examples are tested on made-up tracks only.
 4. Web: `web.py` edits `cameras/*.yaml`, with forms from the rule schema and a list of events; `app.py` and `config.txt` go away.
 5. H264 live view instead of MJPEG.
