@@ -4,7 +4,7 @@ import pytest
 
 from celia.config import load
 from celia.config import REPO
-from celia.feed import Clock, FrameQueue, normalise, plan, tracker_config
+from celia.feed import Clock, FrameQueue, normalise, plan, resize_config, tracker_config
 from conftest import ENV
 
 
@@ -46,6 +46,17 @@ def test_what_cannot_run(site):
 def test_a_background_model_at_its_rate(site):
     site.add()
     assert plan(ready(site, rate=5.0))[3] == []
+
+
+def test_a_model_is_letterboxed_unless_its_model_json_says_stretch(site):
+    site.add()
+    assert "maintain-aspect-ratio=1" in resize_config({})
+    assert "maintain-aspect-ratio=1" in resize_config({"resize": "letterbox"})
+    assert "maintain-aspect-ratio=0" in resize_config({"resize": "stretch"})
+    cameras, meta, _, problems = plan(ready(site, resize="stretch"))
+    assert problems == [] and "maintain-aspect-ratio=0" in resize_config(meta)
+    cameras, _, _, problems = plan(ready(site, resize="crop"))
+    assert cameras == [] and "weight/toy/model.json: resize: letterbox or stretch, not 'crop'" in problems
 
 
 def test_stream_time_starts_at_zero_and_restarts_when_the_timestamps_do():

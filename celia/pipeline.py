@@ -9,7 +9,7 @@ from pyservicemaker import BatchMetadataOperator, Pipeline, Probe
 from .block import Block
 from .cascade import FIXED_ID, attributes, classifier_config, fixed_tracks, preprocess_config
 from .config import REPO
-from .feed import Clock, FrameQueue, normalise, plan, tracker_config
+from .feed import Clock, FrameQueue, normalise, plan, resize_config, tracker_config
 from .health import Health
 from .media import Media
 from .replay import Recorder
@@ -37,8 +37,7 @@ model-color-format=0
 network-type=0
 num-detected-classes={len(labels)}
 infer-dims=3;{meta['size'][0]};{meta['size'][1]}
-maintain-aspect-ratio=1
-symmetric-padding=1
+{resize_config(meta)}
 cluster-mode=4
 gie-unique-id=1
 parse-bbox-func-name={meta.get('parser', 'NvDsInferParseYolo')}

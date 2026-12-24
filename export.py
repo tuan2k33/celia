@@ -1,7 +1,7 @@
 """YOLO26 weights + a background model -> one TensorRT engine laid out for nvinfer.
     python export.py weight/yolo26n.pt [--batch 4] [--size 384 640] [--boost 0.5] [--rate 5] [--form 5] [--cap 600] [--thr 25]
     -> weight/<name>-motion/ : model.onnx, model.engine, model.json, labels.txt
-Inputs: `image` float32 [B,3,H,W] RGB 0..1, already letterboxed by nvinfer; `state` float32 [B,8,H/2,W/2], the memory of the camera in that row
+Inputs: `image` float32 [B,3,H,W] RGB 0..1, already letterboxed by nvinfer ("resize" of model.json can ask for stretched); `state` float32 [B,8,H/2,W/2], the memory of the camera in that row
 (zeros at the start; the patched nvinfer of deepstream/ keeps one per camera). Outputs: `detections` [B,300,6] x1 y1 x2 y2 score class in network pixels,
 `state_out`, `mask` float16 [B,1,H/2,W/2] (1 = differs from the background).
 State channels: 0-2 background RGB, 3 its weight (inferences it has been seen for, at most `cap`), 4-6 candidate RGB, 7 candidate count.
@@ -13,10 +13,10 @@ A box whose centre is on the mask gets `boost` added to the logit of its score: 
     python export.py classifier.onnx --classifier labels.txt [--name NAME] [--batch 16] [--color bgr] [--scale 1] [--offsets 0 0 0]
     -> weight/<name>/ : the same, for a second model. The ONNX takes one float32 image [B,3,H,W] and every output is probabilities [B,n]; line i of
 labels.txt names the n values of output i, separated by ';'. A pair `no_<x>;<x>` is the attribute <x> with its probability, anything else a choice.
-    python export.py weight/dfine_n_coco.pt --dfine [--batch 4] [--size 384 640] [--name NAME]
-    -> weight/dfine-n/ : the same as --plain, from D-FINE-seg detection weights (downloaded when missing). Needs a venv with `dfine-seg`, not ultralytics.
-The backbone and the encoder are FP16, the decoder FP32: in FP16 TensorRT rounds differently in each batch row, the choice of the 300 queries then
-differs, and one image gives other detections in another row."""
+    python export.py weight/dfine_n_coco.pt --dfine [--batch 4] [--size 640 640] [--name NAME] [--resize stretch] [--queries 300] [--layers 3] [--pixel-anchors] [--relu]
+    -> weight/dfine-n/ : the same as --plain but for frames stretched to --size, as D-FINE was trained ("resize" of model.json), from D-FINE-seg detection weights (downloaded when missing). Needs a venv with `dfine-seg`, not ultralytics.
+The network is FP16; the boxes, scores and classes of `detections` are put together in FP32. The output of the encoder's first FPN block is a second output of the engine, which nothing reads: without it TensorRT 11.5 built engines
+that give NaN at batch 1. The engine is run once at batch 1 and at --batch, and removed if it gives NaN or inf. --queries is also the rows of `detections`."""
 import argparse, json, math, subprocess, sys
 from pathlib import Path
 
@@ -155,22 +155,21 @@ def half(src, dst):
     return image.name, size, len(outputs)
 
 
-class Features(torch.nn.Module):
+def expose(path, name):
+    model = onnx.load(path)
+    node, = [n for n in model.graph.node if n.name == name]
+    shapes = {v.name: v for v in onnx.shape_inference.infer_shapes(model).graph.value_info}
+    model.graph.output.append(shapes[node.output[0]])
+    onnx.save(model, path)
+
+
+class Raw(torch.nn.Module):
     def __init__(self, model):
         super().__init__()
         self.model = model
 
     def forward(self, image):
-        return tuple(self.model.encoder(self.model.backbone(image)))
-
-
-class Decoder(torch.nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.model = model
-
-    def forward(self, *features):
-        out = self.model.decoder(list(features))
+        out = self.model(image)
         return out["pred_logits"], out["pred_boxes"]
 
 
@@ -200,6 +199,55 @@ def chain(first, second, prefix):
     return first
 
 
+def network_size(size, dfine):
+    """D-FINE was trained at 640x640; the YOLO models here take 16:9 frames at 384x640"""
+    return size or ((640, 640) if dfine else (384, 640))
+
+
+def size_anchors(decoder, size, trained=640):
+    """the decoder's anchors are fractions of the input: give them the pixels they had at the trained size"""
+    anchors = decoder.anchors.sigmoid()
+    anchors[..., 2:] *= anchors.new_tensor([trained / size[1], trained / size[0]])
+    decoder.valid_mask.copy_(((anchors > decoder.eps) & (anchors < 1 - decoder.eps)).all(-1, keepdim=True))
+    decoder.anchors.copy_(torch.where(decoder.valid_mask, torch.logit(anchors), torch.inf))
+
+
+def rectify(network):
+    """The backbone's `s * relu(x) + b` become a plain relu: s goes into the batch norm before it, b into the next convolutions (the same but at the borders)"""
+    def absorb(conv, norm, offset):
+        seen = offset.view(conv.groups, -1).repeat_interleave(conv.out_channels // conv.groups, 0)
+        norm.bias += (conv.weight.sum((2, 3)) * seen).sum(1) * norm.weight / (norm.running_var + norm.eps).sqrt()
+
+    def take(m, offset):
+        absorb(m.conv, m.bn, offset)
+        low = torch.zeros_like(m.bn.bias)
+        if not isinstance(m.lab, torch.nn.Identity):
+            assert m.lab.scale > 0, "a negative scale cannot go through relu"
+            m.bn.weight *= m.lab.scale
+            m.bn.bias *= m.lab.scale
+            low += m.lab.bias
+            m.lab = torch.nn.Identity()
+        return low
+
+    backbone, outs = network.backbone, []
+    stem = backbone.stem
+    first = take(stem.stem1, offset=stem.stem1.conv.weight.new_zeros(3))
+    offset = torch.cat([first, take(stem.stem2b, take(stem.stem2a, first))])
+    offset = take(stem.stem4, take(stem.stem3, offset))
+    for stage in backbone.stages:
+        if not isinstance(stage.downsample, torch.nn.Identity):
+            offset = take(stage.downsample, offset)
+        for block in stage.blocks:
+            seen = [offset]
+            for layer in block.layers:
+                seen.append(take(layer.conv2, take(layer.conv1, seen[-1])) if hasattr(layer, "conv1") else take(layer, seen[-1]))
+            new = take(block.aggregation[1], take(block.aggregation[0], torch.cat(seen)))
+            offset = new + offset if block.residual else new
+        outs.append(offset)
+    for proj, i in zip(network.encoder.input_proj, backbone.return_idx):
+        absorb(proj.conv, proj.norm, outs[i])
+
+
 def dfine(a):
     from dfine_seg.api.ckpt import load_and_describe
     from dfine_seg.api.coco_names import COCO_NAMES
@@ -216,33 +264,55 @@ def dfine(a):
     out = weights.parent / (a.name or f"dfine-{spec['model_name']}")
     out.mkdir(parents=True, exist_ok=True)
 
-    model = prepare_model(spec, state, "cuda")
-    post = Detections(DFINEPostProcessor(classes), tuple(a.size))
-    path, parts = out / "model.onnx", [out / f"{p}.onnx" for p in ("features", "decoder", "post")]
+    network = prepare_model(spec, state, "cuda")
+    if a.relu:
+        with torch.no_grad():
+            rectify(network)
+    decoder = network.decoder
+    layers = a.layers or decoder.decoder.eval_idx + 1
+    assert 1 <= layers <= decoder.decoder.eval_idx + 1, f"--layers: 1 to {decoder.decoder.eval_idx + 1}"
+    decoder.decoder.eval_idx = layers - 1
+    decoder.num_queries = a.queries
+    if a.pixel_anchors:
+        size_anchors(decoder, a.size)
+    model = Raw(network).eval()
+    post = Detections(DFINEPostProcessor(classes, a.queries), tuple(a.size))
+    path, tail, batch = out / "model.onnx", out / "post.onnx", {0: "B"}
     image = torch.zeros(2, 3, *a.size, device="cuda")
     with torch.no_grad():
-        features = Features(model)(image)
-        logits, boxes = Decoder(model)(*features)
-        maps = [f"features{i}" for i in range(len(features))]
-        for part, module, inputs, take, give in ((parts[0], Features(model), (image,), ["image"], maps),
-                                                 (parts[1], Decoder(model), features, maps, ["logits", "boxes"]),
-                                                 (parts[2], post, (logits, boxes), ["logits", "boxes"], ["detections"])):
-            torch.onnx.export(module.eval(), inputs, str(part), dynamo=False, opset_version=19, input_names=take, output_names=give,
-                              dynamic_axes={n: {0: "B"} for n in take + give})
-    half(parts[0], parts[0])
-    det = chain(chain(onnx.load(parts[0]), onnx.load(parts[1]), "decoder/"), onnx.load(parts[2]), "post/")
-    for part in parts:
-        part.unlink()
+        torch.onnx.export(model, (image,), str(path), dynamo=False, opset_version=19, input_names=["image"], output_names=["logits", "boxes"],
+                          dynamic_axes={n: batch for n in ("image", "logits", "boxes")})
+        torch.onnx.export(post, model(image), str(tail), dynamo=False, opset_version=19, input_names=["logits", "boxes"], output_names=["detections"],
+                          dynamic_axes={n: batch for n in ("logits", "boxes", "detections")})
+    half(path, path)
+    det = chain(onnx.load(path), onnx.load(tail), "post/")
+    tail.unlink()
     del det.graph.output[:]
     det.graph.output.append(h.make_tensor_value_info("detections", T.FLOAT, ["B", post.post.num_top_queries, 6]))
     assert not any(n.op_type == "GridSample" for n in det.graph.node), "TensorRT mis-executes GridSample here (NVIDIA/TensorRT#4813)"
-    onnx.checker.check_model(det)
     onnx.save(det, path)
+    expose(path, "/model/encoder/fpn_blocks.0/cv4/act/Mul")
+    onnx.checker.check_model(str(path))
 
     n = a.batch or 4
-    (out / "model.json").write_text(json.dumps({"batch": n, "size": list(a.size), "parser": "NvDsInferParseYolo"}))
+    (out / "model.json").write_text(json.dumps({"batch": n, "size": list(a.size), "parser": "NvDsInferParseYolo", "resize": a.resize}))
     (out / "labels.txt").write_text("\n".join(names[i] for i in range(classes)) + "\n")
-    engine(out, lambda b: f"image:{b}x3x{a.size[0]}x{a.size[1]}", n)
+    shapes = lambda b: f"image:{b}x3x{a.size[0]}x{a.size[1]}"
+    engine(out, shapes, n)
+    finite(out, [shapes(b) for b in sorted({1, n})])
+
+
+def finite(path, shapes):
+    """TensorRT can build an FP16 engine that gives NaN at one batch size only, so both ends are run once"""
+    for batch in shapes:
+        r = subprocess.run(["trtexec", f"--loadEngine={path / 'model.engine'}", f"--shapes={batch}", "--iterations=1", "--warmUp=0", "--duration=0",
+                            f"--exportOutput={path / 'output.json'}"], capture_output=True, text=True)
+        assert r.returncode == 0, "\n".join(l for l in (r.stdout + r.stderr).splitlines() if "[E]" in l)
+        text = (path / "output.json").read_text()
+        (path / "output.json").unlink()
+        if "nan" in text or "inf" in text:
+            (path / "model.engine").unlink()
+            sys.exit(f"the engine gives NaN or inf with {batch}: removed, try another --size")
 
 
 def engine(path, shapes, batch):
@@ -273,11 +343,16 @@ if __name__ == "__main__":
     ap.add_argument("--classifier", metavar="LABELS")
     ap.add_argument("--name")
     ap.add_argument("--dfine", action="store_true", help="D-FINE-seg detection weights")
+    ap.add_argument("--resize", choices=["stretch", "letterbox"], default="stretch", help="D-FINE: how nvinfer fits a frame into --size (model.json)")
+    ap.add_argument("--queries", type=int, default=300, help="D-FINE: boxes the decoder works on, and rows of `detections`")
+    ap.add_argument("--layers", type=int, help="D-FINE: decoder layers kept (all of them)")
+    ap.add_argument("--pixel-anchors", action="store_true", help="D-FINE: anchors as large in pixels as at the trained 640, for other sizes")
+    ap.add_argument("--relu", action="store_true", help="D-FINE: a plain relu in the backbone, faster and a little different at the borders")
     ap.add_argument("--out", help="folder to hold weight/<name>/ of a classifier")
     ap.add_argument("--color", choices=["rgb", "bgr"], default="rgb")
     ap.add_argument("--scale", type=float, default=1)
     ap.add_argument("--offsets", type=float, nargs=3)
-    ap.add_argument("--size", type=int, nargs=2, default=(384, 640), help="network height width, multiples of 32")
+    ap.add_argument("--size", type=int, nargs=2, help="network height width, multiples of 32 (384 640; D-FINE: 640 640)")
     ap.add_argument("--boost", type=float, default=0.5, help="added to the logit of the score of a box whose centre is on the mask")
     ap.add_argument("--rate", type=float, default=5, help="inferences per camera per second")
     ap.add_argument("--form", type=float, default=5, help="seconds the background takes to re-form after most of the frame changes at once (lights on or off)")
@@ -285,6 +360,7 @@ if __name__ == "__main__":
     ap.add_argument("--thr", type=float, default=25, help="a pixel matches when no channel differs by more than this (0..255)")
     ap.add_argument("--plain", action="store_true", help="the detector alone, without the background")
     a = ap.parse_args()
+    a.size = network_size(a.size, a.dfine)
     if a.classifier:
         sys.exit(classifier(a))
     if a.dfine:
