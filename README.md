@@ -213,7 +213,7 @@ DeepStream 9.2 is released for TensorRT 10.16 and Python 3.12 and installed as r
 
 | Tensor | Shape | |
 |---|---|---|
-| `image` in | `[B,3,384,640]` float32 | filled by `nvinfer` (RGB, 0..1, letterboxed) |
+| `image` in | `[B,3,384,640]` float32 | filled by `nvinfer` (RGB, 0..1, letterboxed; stretched when `model.json` has `"resize": "stretch"`) |
 | `state` in | `[B,8,192,320]` float32 | the memory of the camera in that row: background RGB, its weight, candidate RGB, candidate count |
 | `detections` out | `[B,300,6]` | x1 y1 x2 y2 score class |
 | `state_out` out | like `state` | the memory after this frame |
@@ -246,7 +246,7 @@ Three switches trade accuracy for speed or make up for the size; each is off by 
 - The network is FP16; boxes, scores and classes are put together in FP32. Engine alone, batch 4, 384x640: N 4.7 ms (4.4 without the FP32 block below), YOLO26n 2.75 ms.
 - TensorRT 11.5 rounds differently in each batch row in FP16, so one image can give slightly other scores in another row: N at 640x640, 300 images, boxes from 0.25 up, mean gap 0.001, largest 0.06. FP16 engine of N at 640x640 stretched: mAP50-95 45.3 on the first 1000 images of COCO val2017, as with PyTorch.
 - TensorRT 11.5 can build an FP16 engine that gives NaN at one batch size only (seen: N at 480x480 and, with `--relu`, at 384x640, both at batch 1). The NaN starts in a fused kernel of the encoder's first FPN block while every value there is small, so `export.py` keeps that block in FP32: at batch 4, 4.58 ms instead of 4.41 at 480x480 and 4.73 instead of 4.43 at 384x640, no NaN at batches 1 to 4 on 300 images. It also runs the engine at batch 1 and `--batch` and removes it if it gives NaN or inf.
-- The D-FINE weights were trained on images stretched to 640x640, and `nvinfer` letterboxes to 384x640 here. mAP50-95 of N on the first 1000 images of COCO val2017: 31.1 at 384x640 letterboxed, 31.8 at 384x640 stretched, 43.3 at 640x640 letterboxed, 45.3 at 640x640 stretched; YOLO26n 39.0 at 384x640 and 42.4 at 640x640, both letterboxed. At 384x640 the boxes of D-FINE come out about 12% too short.
+- The D-FINE weights were trained on images stretched to 640x640, so `export.py --dfine` writes `"resize": "stretch"` to `model.json` and `nvinfer` stretches the frames for that model (`--resize letterbox` for the other way; a model without the field is letterboxed). mAP50-95 of N on the first 1000 images of COCO val2017: 31.8 at 384x640 stretched and 31.1 letterboxed, 45.3 at 640x640 stretched and 43.3 letterboxed; YOLO26n 39.0 at 384x640 and 42.4 at 640x640, both letterboxed. Letterboxed to 384x640, the boxes of D-FINE came out about 12% too short; `--size 640 640`, not the default, gives the trained shape.
 - Its scores run lower than YOLO26's: on a road clip, N at `conf` 0.5 tracks about as many objects as YOLO26n at 0.25 (8.0 and 7.8 a frame); at 0.25 it tracks 33.
 
 ## config.txt
