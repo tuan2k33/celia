@@ -18,7 +18,7 @@ Works on 4 local RTSP cameras with 5 s chunks, 161 s at most (2026-12-23): 0 fra
 ## Next
 
 1. A real camera, plain H.264 with a key frame every 2 seconds.
-2. Pick the detector: D-FINE N and S export (`export.py --dfine`, README), the default is still YOLO26n. Branch `dfine-fp16` (not merged) makes the whole network FP16 and adds `--queries`, `--layers`, `--pixel-anchors`, `--relu`; `git merge dfine-fp16` takes it.
+2. Pick the detector: D-FINE N (640x640 stretched, fully FP16) is an option beside YOLO26n, which stays the default. Still open: track IDs seen by eye on video, a real camera, long runs, and D-FINE with a second-stage classifier.
 3. Models for helmet, phone and role; the examples are tested on made-up tracks only.
 4. Web: `web.py` edits `cameras/*.yaml`, with forms from the rule schema and a list of events; `app.py` and `config.txt` go away.
 5. H264 live view instead of MJPEG.
@@ -29,5 +29,5 @@ Works on 4 local RTSP cameras with 5 s chunks, 161 s at most (2026-12-23): 0 fra
 - One stop in about nine did not finish within 20 s (four cameras, with the test suite running at the same time). Tried again with one and two interrupts, SIGTERM and through `timeout`: always 2 to 3 s. No stack was taken.
 - Chunk times follow the machine's clock only when they differ by 1 s. If a camera's clock drifts that far, a video may be split in two; not seen, not tested.
 - YOLO26 (Ultralytics) is AGPL-3.0: for testing only until the model is settled.
-- `dfine-fp16` was kept off main because one of its FP16 engines (N at 480x480) gave NaN at batch 1, against the rule for committing it; 384x640 and 640x640 gave none, and its `export.py` removes an engine that does. The engines now in `weight/dfine-*` were built by the branch.
+- D-FINE in FP16 gave NaN at batch 1 in some engines (N at 480x480), first seen in the encoder block `fpn_blocks.0`. It is not overflow; the failing engines have a layout copy after `cv2.1` that the clean ones lack (a correlation, the cause is not proven). Marking the output of that block as an extra engine output clears it, but each build can differ, so the NaN check in `export.py` must stay. Checked for N at 480x480 and 640x640 only.
 - D-FINE-N does not reach YOLO26n's 2.75 ms (384x640, batch 4) without training: it takes 4.4 ms, backbone and encoder about 63% of the layer time, and `--relu` gains only 0.2 ms.
