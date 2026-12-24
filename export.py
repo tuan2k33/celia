@@ -15,7 +15,7 @@ A box whose centre is on the mask gets `boost` added to the logit of its score: 
 labels.txt names the n values of output i, separated by ';'. A pair `no_<x>;<x>` is the attribute <x> with its probability, anything else a choice.
     python export.py weight/dfine_n_coco.pt --dfine [--batch 4] [--size 384 640] [--name NAME] [--queries 300] [--layers 3] [--pixel-anchors] [--relu]
     -> weight/dfine-n/ : the same as --plain, from D-FINE-seg detection weights (downloaded when missing). Needs a venv with `dfine-seg`, not ultralytics.
-The network is FP16; the boxes, scores and classes of `detections` are put together in FP32. The engine is run once at batch 1 and at --batch, and
+The network is FP16 but for the encoder's first FPN block, where TensorRT 11.5 built engines that give NaN at batch 1; the boxes, scores and classes of `detections` are put together in FP32. The engine is run once at batch 1 and at --batch, and
 removed if it gives NaN or inf. --queries is also the rows of `detections`."""
 import argparse, json, math, subprocess, sys
 from pathlib import Path
@@ -155,6 +155,39 @@ def half(src, dst):
     return image.name, size, len(outputs)
 
 
+def keep_fp32(path, prefix):
+    """casts the nodes named `prefix...` of an FP16 graph back to float32"""
+    model = onnx.load(path)
+    g = model.graph
+    inside = [n for n in g.node if n.name.startswith(prefix)]
+    assert inside, f"no node named {prefix}..."
+    made = {o for n in inside for o in n.output}
+    weights = {t.name: t for t in g.initializer}
+    weights.update({n.output[0]: a.t for n in g.node if n.op_type == "Constant" for a in n.attribute if a.name == "value"})
+    enter, leave = {}, {}
+    for n in inside:
+        for i, x in enumerate(n.input):
+            if x in weights:
+                if weights[x].data_type == T.FLOAT16:
+                    weights[x].CopyFrom(nh.from_array(nh.to_array(weights[x]).astype(np.float32), weights[x].name))
+            elif x and x not in made:
+                n.input[i] = enter.setdefault(x, x + "/fp32")
+    for n in g.node:
+        if not n.name.startswith(prefix):
+            for i, x in enumerate(n.input):
+                if x in made:
+                    n.input[i] = leave.setdefault(x, x + "/fp16")
+    nodes = []
+    for n in g.node:
+        if n.name == inside[0].name:
+            nodes += [h.make_node("Cast", [x], [y], name=y, to=T.FLOAT) for x, y in enter.items()]
+        nodes.append(n)
+        nodes += [h.make_node("Cast", [o], [leave[o]], name=leave[o], to=T.FLOAT16) for o in n.output if o in leave]
+    del g.node[:], g.value_info[:]
+    g.node.extend(nodes)
+    onnx.save(model, path)
+
+
 class Raw(torch.nn.Module):
     def __init__(self, model):
         super().__init__()
@@ -272,6 +305,7 @@ def dfine(a):
         torch.onnx.export(post, model(image), str(tail), dynamo=False, opset_version=19, input_names=["logits", "boxes"], output_names=["detections"],
                           dynamic_axes={n: batch for n in ("logits", "boxes", "detections")})
     half(path, path)
+    keep_fp32(path, "/model/encoder/fpn_blocks.0/")
     det = chain(onnx.load(path), onnx.load(tail), "post/")
     tail.unlink()
     del det.graph.output[:]
