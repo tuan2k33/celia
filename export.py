@@ -13,7 +13,7 @@ A box whose centre is on the mask gets `boost` added to the logit of its score: 
     python export.py classifier.onnx --classifier labels.txt [--name NAME] [--batch 16] [--color bgr] [--scale 1] [--offsets 0 0 0]
     -> weight/<name>/ : the same, for a second model. The ONNX takes one float32 image [B,3,H,W] and every output is probabilities [B,n]; line i of
 labels.txt names the n values of output i, separated by ';'. A pair `no_<x>;<x>` is the attribute <x> with its probability, anything else a choice.
-    python export.py weight/dfine_n_coco.pt --dfine [--batch 4] [--size 384 640] [--name NAME] [--resize stretch] [--queries 300] [--layers 3] [--pixel-anchors] [--relu]
+    python export.py weight/dfine_n_coco.pt --dfine [--batch 4] [--size 640 640] [--name NAME] [--resize stretch] [--queries 300] [--layers 3] [--pixel-anchors] [--relu]
     -> weight/dfine-n/ : the same as --plain but for frames stretched to --size, as D-FINE was trained ("resize" of model.json), from D-FINE-seg detection weights (downloaded when missing). Needs a venv with `dfine-seg`, not ultralytics.
 The network is FP16 but for the encoder's first FPN block, where TensorRT 11.5 built engines that give NaN at batch 1; the boxes, scores and classes of `detections` are put together in FP32. The engine is run once at batch 1 and at --batch, and
 removed if it gives NaN or inf. --queries is also the rows of `detections`."""
@@ -224,6 +224,11 @@ def chain(first, second, prefix):
     return first
 
 
+def network_size(size, dfine):
+    """D-FINE was trained at 640x640; the YOLO models here take 16:9 frames at 384x640"""
+    return size or ((640, 640) if dfine else (384, 640))
+
+
 def size_anchors(decoder, size, trained=640):
     """the decoder's anchors are fractions of the input: give them the pixels they had at the trained size"""
     anchors = decoder.anchors.sigmoid()
@@ -372,7 +377,7 @@ if __name__ == "__main__":
     ap.add_argument("--color", choices=["rgb", "bgr"], default="rgb")
     ap.add_argument("--scale", type=float, default=1)
     ap.add_argument("--offsets", type=float, nargs=3)
-    ap.add_argument("--size", type=int, nargs=2, default=(384, 640), help="network height width, multiples of 32")
+    ap.add_argument("--size", type=int, nargs=2, help="network height width, multiples of 32 (384 640; D-FINE: 640 640)")
     ap.add_argument("--boost", type=float, default=0.5, help="added to the logit of the score of a box whose centre is on the mask")
     ap.add_argument("--rate", type=float, default=5, help="inferences per camera per second")
     ap.add_argument("--form", type=float, default=5, help="seconds the background takes to re-form after most of the frame changes at once (lights on or off)")
@@ -380,6 +385,7 @@ if __name__ == "__main__":
     ap.add_argument("--thr", type=float, default=25, help="a pixel matches when no channel differs by more than this (0..255)")
     ap.add_argument("--plain", action="store_true", help="the detector alone, without the background")
     a = ap.parse_args()
+    a.size = network_size(a.size, a.dfine)
     if a.classifier:
         sys.exit(classifier(a))
     if a.dfine:

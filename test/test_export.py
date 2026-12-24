@@ -52,3 +52,9 @@ def test_half_keeps_what_must_stay_float32(tmp_path, case):
     out = run(tmp_path / "half.onnx", image)
     assert out.dtype == np.float32
     assert np.allclose(out, run(src, image), atol=1e-3)
+
+
+def test_dfine_is_exported_at_the_size_it_was_trained_at():
+    assert export.network_size(None, True) == (640, 640)
+    assert export.network_size(None, False) == (384, 640)
+    assert export.network_size([480, 480], True) == [480, 480]
